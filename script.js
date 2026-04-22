@@ -4,13 +4,23 @@ class FileConverter {
         this.fileIdCounter = 0;
         this.supportedFormats = {
             image: {
-                input: ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'],
+                input: ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg', 'ico', 'tiff', 'tif'],
                 output: ['jpg', 'png', 'gif', 'webp']
             },
             document: {
-                input: ['txt', 'json', 'csv', 'xml', 'html', 'css', 'js'],
+                input: ['txt', 'json', 'csv', 'xml', 'html', 'css', 'js', 'md', 'log', 'ini', 'conf', 'yaml', 'yml'],
                 output: ['txt', 'json', 'csv', 'xml', 'html']
             }
+        };
+        
+        this.fileTypeCategories = {
+            document: ['doc', 'docx', 'pdf', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp', 'rtf', 'txt', 'json', 'csv', 'xml', 'html', 'css', 'js', 'md'],
+            image: ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg', 'ico', 'tiff', 'tif'],
+            audio: ['mp3', 'wav', 'flac', 'aac', 'ogg', 'wma', 'm4a'],
+            video: ['mp4', 'avi', 'mov', 'wmv', 'flv', 'mkv', 'webm'],
+            archive: ['zip', 'rar', '7z', 'tar', 'gz', 'bz2'],
+            executable: ['exe', 'msi', 'app', 'dmg', 'pkg'],
+            code: ['js', 'ts', 'py', 'java', 'c', 'cpp', 'cs', 'go', 'rs', 'rb', 'php', 'swift', 'kt']
         };
         
         this.init();
@@ -103,12 +113,6 @@ class FileConverter {
         for (const file of newFiles) {
             const fileInfo = this.getFileInfo(file);
             
-            const isSupported = this.isFileSupported(fileInfo.extension);
-            if (!isSupported) {
-                alert(`不支持的文件格式: ${fileInfo.extension.toUpperCase()}`);
-                continue;
-            }
-            
             const isDuplicate = this.files.some(f => 
                 f.name === file.name && f.size === file.size && f.lastModified === file.lastModified
             );
@@ -125,6 +129,7 @@ class FileConverter {
                 lastModified: file.lastModified,
                 extension: fileInfo.extension,
                 type: fileInfo.type,
+                isConvertible: this.isFileSupported(fileInfo.extension),
                 status: 'pending',
                 progress: 0
             };
@@ -140,10 +145,11 @@ class FileConverter {
         const extension = nameParts.length > 1 ? nameParts.pop().toLowerCase() : '';
         
         let type = 'other';
-        if (this.supportedFormats.image.input.includes(extension)) {
-            type = 'image';
-        } else if (this.supportedFormats.document.input.includes(extension)) {
-            type = 'document';
+        for (const [category, extensions] of Object.entries(this.fileTypeCategories)) {
+            if (extensions.includes(extension)) {
+                type = category;
+                break;
+            }
         }
         
         return { extension, type };
@@ -190,7 +196,10 @@ class FileConverter {
         let statusClass = 'pending';
         let statusText = '等待转换';
         
-        if (fileItem.status === 'converting') {
+        if (!fileItem.isConvertible) {
+            statusClass = 'pending';
+            statusText = '待处理';
+        } else if (fileItem.status === 'converting') {
             statusClass = 'converting';
             statusText = '转换中...';
         } else if (fileItem.status === 'completed') {
@@ -201,13 +210,19 @@ class FileConverter {
             statusText = '转换失败';
         }
         
+        let convertibilityInfo = '';
+        if (!fileItem.isConvertible) {
+            convertibilityInfo = `<span style="color: #f59e0b; font-size: 0.8rem; margin-left: 8px;">(格式暂不支持直接转换)</span>`;
+        }
+        
         div.innerHTML = `
             <div class="file-icon ${fileIcon}">${fileExtension}</div>
             <div class="file-info">
-                <div class="file-name">${fileItem.name}</div>
+                <div class="file-name">${fileItem.name}${convertibilityInfo}</div>
                 <div class="file-details">
                     <span>大小: ${fileSize}</span>
                     <span>格式: ${fileItem.extension.toUpperCase()}</span>
+                    <span>类型: ${this.getFileTypeDisplayName(fileItem.type)}</span>
                 </div>
             </div>
             <span class="file-status ${statusClass}">${statusText}</span>
@@ -236,10 +251,29 @@ class FileConverter {
             case 'image':
                 return 'image';
             case 'document':
+            case 'code':
                 return 'document';
+            case 'audio':
+            case 'video':
+            case 'archive':
+            case 'executable':
             default:
                 return 'other';
         }
+    }
+    
+    getFileTypeDisplayName(type) {
+        const typeNames = {
+            image: '图像',
+            document: '文档',
+            audio: '音频',
+            video: '视频',
+            archive: '压缩包',
+            executable: '可执行文件',
+            code: '代码',
+            other: '其他'
+        };
+        return typeNames[type] || '其他';
     }
     
     formatFileSize(bytes) {
@@ -334,6 +368,9 @@ class FileConverter {
         this.showProgressModal();
         this.resetProgress();
         
+        const failedFiles = [];
+        const successFiles = [];
+        
         try {
             for (let i = 0; i < this.files.length; i++) {
                 const fileItem = this.files[i];
@@ -349,11 +386,16 @@ class FileConverter {
                     
                     this.updateFileStatus(fileItem.id, 'completed');
                     this.updateProgressDetail(fileItem.id, fileItem.name, 'completed');
+                    successFiles.push(fileItem.name);
                     
                 } catch (error) {
                     console.error('转换失败:', error);
                     this.updateFileStatus(fileItem.id, 'error');
                     this.updateProgressDetail(fileItem.id, fileItem.name, 'error');
+                    failedFiles.push({
+                        name: fileItem.name,
+                        message: error.message
+                    });
                 }
                 
                 const progress = ((i + 1) / this.files.length) * 100;
@@ -365,6 +407,21 @@ class FileConverter {
         } finally {
             setTimeout(() => {
                 this.hideProgressModal();
+                
+                if (failedFiles.length > 0) {
+                    let message = `转换完成！\n\n成功: ${successFiles.length} 个文件\n失败: ${failedFiles.length} 个文件\n\n`;
+                    
+                    if (failedFiles.length > 0) {
+                        message += '失败的文件：\n';
+                        failedFiles.forEach((file, index) => {
+                            message += `${index + 1}. ${file.name}\n   原因: ${file.message}\n`;
+                        });
+                    }
+                    
+                    alert(message);
+                } else if (successFiles.length > 0) {
+                    alert(`🎉 全部转换完成！\n\n成功转换 ${successFiles.length} 个文件`);
+                }
             }, 1000);
         }
     }
@@ -373,9 +430,13 @@ class FileConverter {
         const file = fileItem.file;
         const fileType = fileItem.type;
         
+        if (!fileItem.isConvertible) {
+            throw new Error(`当前暂不支持 ${fileItem.extension.toUpperCase()} 格式的直接转换。\n\n提示：\n- 图像格式（JPG/PNG/GIF/WEBP等）：支持相互转换\n- 文档格式（TXT/JSON/CSV/XML/HTML等）：支持相互转换\n\n复杂格式如PDF、DOCX、XLSX等需要专业的处理库，建议：\n1. 使用专业转换软件\n2. 或考虑添加后端服务来处理这些格式`);
+        }
+        
         if (fileType === 'image') {
             return this.convertImage(file, targetFormat, quality);
-        } else if (fileType === 'document') {
+        } else if (fileType === 'document' || fileType === 'code') {
             return this.convertDocument(file, targetFormat);
         }
         
