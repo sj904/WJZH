@@ -814,32 +814,152 @@ class FileConverter {
     async decodeTextWithEncodingDetection(arrayBuffer, fileName) {
         const bytes = new Uint8Array(arrayBuffer);
         
+        console.log('=== 编码检测开始 ===');
+        console.log('文件名:', fileName);
+        console.log('文件大小:', bytes.length, 'bytes');
+        
+        if (bytes.length === 0) {
+            console.log('文件为空');
+            return '';
+        }
+        
         if (this.hasUtf8Bom(bytes)) {
+            console.log('检测到UTF-8 BOM');
             return new TextDecoder('utf-8').decode(bytes.slice(3));
         }
         
-        const fileNameLower = fileName.toLowerCase();
-        if (fileNameLower.endsWith('.csv')) {
-            const detectedEncoding = this.detectCsvEncoding(bytes);
-            if (detectedEncoding) {
-                try {
-                    return new TextDecoder(detectedEncoding).decode(bytes);
-                } catch (e) {
-                    console.log('编码检测失败，尝试UTF-8:', e);
-                }
+        const encodingsToTry = [
+            { name: 'UTF-8', label: 'utf-8' },
+            { name: 'GBK', label: 'gbk' },
+            { name: 'GB2312', label: 'gb2312' },
+            { name: 'GB18030', label: 'gb18030' },
+            { name: 'Big5', label: 'big5' },
+            { name: 'UTF-16LE', label: 'utf-16le' },
+            { name: 'UTF-16BE', label: 'utf-16be' }
+        ];
+        
+        const results = [];
+        
+        for (const encoding of encodingsToTry) {
+            try {
+                const decoder = new TextDecoder(encoding.label, { fatal: false });
+                const decoded = decoder.decode(bytes);
+                const quality = this.evaluateTextQuality(decoded, bytes, encoding.label);
+                
+                results.push({
+                    encoding: encoding.name,
+                    label: encoding.label,
+                    text: decoded,
+                    quality: quality
+                });
+                
+                console.log(`编码 ${encoding.name}: 质量评分 = ${quality.score}, 有效字符 = ${quality.validChars}%, 控制字符 = ${quality.controlChars}%`);
+                
+            } catch (e) {
+                console.log(`编码 ${encoding.name} 解码失败:`, e.message);
             }
         }
         
-        if (this.isValidUtf8(bytes)) {
-            return new TextDecoder('utf-8').decode(bytes);
-        }
-        
-        try {
-            return new TextDecoder('gbk').decode(bytes);
-        } catch (e) {
-            console.log('GBK解码失败，使用默认UTF-8:', e);
+        if (results.length === 0) {
+            console.log('所有编码都失败，使用默认UTF-8');
             return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
         }
+        
+        results.sort((a, b) => {
+            if (b.quality.score !== a.quality.score) {
+                return b.quality.score - a.quality.score;
+            }
+            return b.quality.validChars - a.quality.validChars;
+        });
+        
+        const bestResult = results[0];
+        console.log('=== 编码检测结果 ===');
+        console.log('最佳编码:', bestResult.encoding);
+        console.log('质量评分:', bestResult.quality.score);
+        console.log('前100个字符:', bestResult.text.substring(0, 100));
+        
+        return bestResult.text;
+    }
+    
+    evaluateTextQuality(text, originalBytes, encodingLabel) {
+        let validChars = 0;
+        let invalidChars = 0;
+        let controlChars = 0;
+        let chineseChars = 0;
+        let asciiChars = 0;
+        
+        for (let i = 0; i < text.length; i++) {
+            const charCode = text.charCodeAt(i);
+            
+            if (charCode === 0xFFFD || charCode === 0xFFFE) {
+                invalidChars++;
+            } else if (charCode < 0x20 && charCode !== 0x09 && charCode !== 0x0A && charCode !== 0x0D) {
+                controlChars++;
+                invalidChars++;
+            } else if (charCode >= 0x4E00 && charCode <= 0x9FFF) {
+                chineseChars++;
+                validChars++;
+            } else if (charCode <= 0x7E) {
+                asciiChars++;
+                validChars++;
+            } else {
+                validChars++;
+            }
+        }
+        
+        const totalChars = text.length || 1;
+        const validPercent = (validChars / totalChars) * 100;
+        const invalidPercent = (invalidChars / totalChars) * 100;
+        const controlPercent = (controlChars / totalChars) * 100;
+        const chinesePercent = (chineseChars / totalChars) * 100;
+        const asciiPercent = (asciiChars / totalChars) * 100;
+        
+        let score = 100;
+        
+        if (invalidPercent > 50) {
+            score -= 80;
+        } else if (invalidPercent > 30) {
+            score -= 50;
+        } else if (invalidPercent > 10) {
+            score -= 20;
+        } else if (invalidPercent > 0) {
+            score -= 5;
+        }
+        
+        if (controlPercent > 30) {
+            score -= 60;
+        } else if (controlPercent > 10) {
+            score -= 30;
+        } else if (controlPercent > 5) {
+            score -= 10;
+        }
+        
+        if (chinesePercent > 5) {
+            score += 20;
+        } else if (chinesePercent > 0) {
+            score += 10;
+        }
+        
+        if (encodingLabel === 'utf-8' && this.isValidUtf8(originalBytes)) {
+            score += 30;
+        }
+        
+        if (encodingLabel === 'gbk' && chinesePercent > 10) {
+            score += 25;
+        }
+        
+        if (encodingLabel === 'big5' && chinesePercent > 10) {
+            score += 15;
+        }
+        
+        return {
+            score: Math.max(0, score),
+            validChars: validPercent,
+            invalidChars: invalidPercent,
+            controlChars: controlPercent,
+            chineseChars: chinesePercent,
+            asciiChars: asciiPercent
+        };
     }
     
     hasUtf8Bom(bytes) {
@@ -850,7 +970,7 @@ class FileConverter {
     }
     
     detectCsvEncoding(bytes) {
-        const sampleSize = Math.min(bytes.length, 1024);
+        const sampleSize = Math.min(bytes.length, 2048);
         const sampleBytes = bytes.slice(0, sampleSize);
         
         let gbkScore = 0;
@@ -870,7 +990,13 @@ class FileConverter {
             if (b >= 0x81 && b <= 0xFE && i + 1 < sampleBytes.length) {
                 const b2 = sampleBytes[i + 1];
                 if ((b2 >= 0x40 && b2 <= 0x7E) || (b2 >= 0x80 && b2 <= 0xFE)) {
-                    gbkScore += 2;
+                    if (b >= 0x81 && b <= 0xA0) {
+                        gbkScore += 3;
+                    } else if (b >= 0xAA && b <= 0xFE) {
+                        gbkScore += 3;
+                    } else {
+                        gbkScore += 2;
+                    }
                     i += 2;
                     continue;
                 }
@@ -889,8 +1015,23 @@ class FileConverter {
                 const b2 = sampleBytes[i + 1];
                 const b3 = sampleBytes[i + 2];
                 if ((b2 & 0xC0) === 0x80 && (b3 & 0xC0) === 0x80) {
-                    utf8Score += 3;
+                    if (b >= 0xE4 && b <= 0xE9) {
+                        utf8Score += 4;
+                    } else {
+                        utf8Score += 3;
+                    }
                     i += 3;
+                    continue;
+                }
+            }
+            
+            if ((b & 0xF8) === 0xF0 && i + 3 < sampleBytes.length) {
+                const b2 = sampleBytes[i + 1];
+                const b3 = sampleBytes[i + 2];
+                const b4 = sampleBytes[i + 3];
+                if ((b2 & 0xC0) === 0x80 && (b3 & 0xC0) === 0x80 && (b4 & 0xC0) === 0x80) {
+                    utf8Score += 4;
+                    i += 4;
                     continue;
                 }
             }
@@ -898,9 +1039,11 @@ class FileConverter {
             i++;
         }
         
-        if (gbkScore > utf8Score) {
+        console.log('CSV编码检测 - GBK评分:', gbkScore, ', UTF-8评分:', utf8Score);
+        
+        if (gbkScore > utf8Score + 10) {
             return 'gbk';
-        } else if (utf8Score > gbkScore) {
+        } else if (utf8Score > gbkScore + 10) {
             return 'utf-8';
         }
         
@@ -921,6 +1064,7 @@ class FileConverter {
                 if (i + 1 >= bytes.length) return false;
                 const b2 = bytes[i + 1];
                 if ((b2 & 0xC0) !== 0x80) return false;
+                if ((b & 0x1F) === 0) return false;
                 i += 2;
                 continue;
             }
@@ -930,6 +1074,7 @@ class FileConverter {
                 const b2 = bytes[i + 1];
                 const b3 = bytes[i + 2];
                 if ((b2 & 0xC0) !== 0x80 || (b3 & 0xC0) !== 0x80) return false;
+                if ((b & 0x0F) === 0 && (b2 & 0x20) === 0) return false;
                 i += 3;
                 continue;
             }
@@ -940,6 +1085,7 @@ class FileConverter {
                 const b3 = bytes[i + 2];
                 const b4 = bytes[i + 3];
                 if ((b2 & 0xC0) !== 0x80 || (b3 & 0xC0) !== 0x80 || (b4 & 0xC0) !== 0x80) return false;
+                if ((b & 0x07) === 0 && (b2 & 0x30) === 0) return false;
                 i += 4;
                 continue;
             }
