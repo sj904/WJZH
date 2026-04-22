@@ -8,7 +8,7 @@ class FileConverter {
                 output: ['jpg', 'png', 'gif', 'webp']
             },
             document: {
-                input: ['txt', 'json', 'csv', 'xml', 'html', 'css', 'js', 'md', 'log', 'ini', 'conf', 'yaml', 'yml'],
+                input: ['txt', 'json', 'csv', 'xml', 'html', 'css', 'js', 'md', 'log', 'ini', 'conf', 'yaml', 'yml', 'xlsx', 'xls', 'docx', 'doc', 'pdf'],
                 output: ['txt', 'json', 'csv', 'xml', 'html']
             }
         };
@@ -428,19 +428,272 @@ class FileConverter {
     
     async convertFile(fileItem, targetFormat, quality) {
         const file = fileItem.file;
+        const extension = fileItem.extension.toLowerCase();
         const fileType = fileItem.type;
         
         if (!fileItem.isConvertible) {
-            throw new Error(`当前暂不支持 ${fileItem.extension.toUpperCase()} 格式的直接转换。\n\n提示：\n- 图像格式（JPG/PNG/GIF/WEBP等）：支持相互转换\n- 文档格式（TXT/JSON/CSV/XML/HTML等）：支持相互转换\n\n复杂格式如PDF、DOCX、XLSX等需要专业的处理库，建议：\n1. 使用专业转换软件\n2. 或考虑添加后端服务来处理这些格式`);
+            throw new Error(`当前暂不支持 ${fileItem.extension.toUpperCase()} 格式的直接转换。\n\n提示：\n- 图像格式（JPG/PNG/GIF/WEBP等）：支持相互转换\n- 文档格式（TXT/JSON/CSV/XML/HTML等）：支持相互转换\n- Excel格式（XLSX/XLS）：可转换为TXT/CSV/HTML等\n- Word格式（DOCX）：可转换为TXT/HTML等\n- PDF格式：可转换为TXT/HTML等\n\n所有转换均在本地完成，保护您的隐私安全。`);
         }
         
         if (fileType === 'image') {
             return this.convertImage(file, targetFormat, quality);
-        } else if (fileType === 'document' || fileType === 'code') {
+        }
+        
+        if (extension === 'xlsx' || extension === 'xls') {
+            return this.convertExcel(file, targetFormat);
+        }
+        
+        if (extension === 'docx') {
+            return this.convertWord(file, targetFormat);
+        }
+        
+        if (extension === 'pdf') {
+            return this.convertPdf(file, targetFormat);
+        }
+        
+        if (fileType === 'document' || fileType === 'code') {
             return this.convertDocument(file, targetFormat);
         }
         
         throw new Error('不支持的文件类型');
+    }
+    
+    async convertExcel(file, targetFormat) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            
+            reader.onload = (e) => {
+                try {
+                    const data = new Uint8Array(e.target.result);
+                    const workbook = XLSX.read(data, { type: 'array' });
+                    
+                    let extractedContent = '';
+                    let csvContent = '';
+                    let htmlContent = '';
+                    
+                    workbook.SheetNames.forEach((sheetName, index) => {
+                        const worksheet = workbook.Sheets[sheetName];
+                        
+                        const sheetCsv = XLSX.utils.sheet_to_csv(worksheet);
+                        if (sheetCsv.trim()) {
+                            if (csvContent) csvContent += '\n\n';
+                            csvContent += `--- Sheet: ${sheetName} ---\n${sheetCsv}`;
+                        }
+                        
+                        const sheetTxt = XLSX.utils.sheet_to_txt(worksheet);
+                        if (sheetTxt.trim()) {
+                            if (extractedContent) extractedContent += '\n\n';
+                            extractedContent += `=== Worksheet: ${sheetName} ===\n${sheetTxt}`;
+                        }
+                        
+                        const sheetHtml = XLSX.utils.sheet_to_html(worksheet);
+                        if (htmlContent) htmlContent += '<hr>';
+                        htmlContent += `<h3>工作表: ${sheetName}</h3>\n${sheetHtml}`;
+                    });
+                    
+                    let finalContent = '';
+                    let mimeType = 'text/plain';
+                    
+                    switch (targetFormat.toLowerCase()) {
+                        case 'csv':
+                            mimeType = 'text/csv';
+                            finalContent = csvContent || extractedContent;
+                            break;
+                        case 'html':
+                            mimeType = 'text/html';
+                            finalContent = `<!DOCTYPE html>\n<html>\n<head>\n    <meta charset="UTF-8">\n    <meta http-equiv="Content-Type" content="text/html; charset=UTF-8">\n    <title>Excel Document</title>\n    <style>\n        table { border-collapse: collapse; margin: 10px 0; }\n        th, td { border: 1px solid #ccc; padding: 8px; text-align: left; }\n        h3 { color: #333; margin-top: 20px; }\n        hr { border: none; border-top: 2px solid #eee; margin: 20px 0; }\n    </style>\n</head>\n<body>\n${htmlContent || '<pre>' + this.escapeHtml(extractedContent) + '</pre>'}\n</body>\n</html>`;
+                            break;
+                        case 'json':
+                            mimeType = 'application/json';
+                            const jsonData = {};
+                            workbook.SheetNames.forEach((sheetName) => {
+                                const worksheet = workbook.Sheets[sheetName];
+                                jsonData[sheetName] = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
+                            });
+                            finalContent = JSON.stringify(jsonData, null, 2);
+                            break;
+                        case 'xml':
+                            mimeType = 'application/xml';
+                            finalContent = `<?xml version="1.0" encoding="UTF-8"?>\n<workbook>\n${workbook.SheetNames.map((sheetName) => {
+                                const worksheet = workbook.Sheets[sheetName];
+                                const jsonData = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
+                                return `    <sheet name="${sheetName}">\n${jsonData.map((row, rowIndex) => 
+                                    `        <row index="${rowIndex + 1}">\n${row.map((cell, colIndex) => 
+                                        `            <cell column="${String.fromCharCode(65 + colIndex)}">${this.escapeHtml(String(cell || ''))}</cell>`
+                                    ).join('\n')}\n        </row>`
+                                ).join('\n')}\n    </sheet>`;
+                            }).join('\n')}\n</workbook>`;
+                            break;
+                        default:
+                            mimeType = 'text/plain;charset=UTF-8';
+                            finalContent = extractedContent;
+                    }
+                    
+                    const blob = new Blob(['\ufeff' + finalContent], { type: mimeType + ';charset=UTF-8' });
+                    resolve({ blob, mimeType });
+                    
+                } catch (error) {
+                    reject(new Error(`Excel文件解析失败: ${error.message}`));
+                }
+            };
+            
+            reader.onerror = () => {
+                reject(new Error('文件读取失败'));
+            };
+            
+            reader.readAsArrayBuffer(file);
+        });
+    }
+    
+    async convertWord(file, targetFormat) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            
+            reader.onload = async (e) => {
+                try {
+                    const arrayBuffer = e.target.result;
+                    
+                    let textContent = '';
+                    let htmlContent = '';
+                    
+                    try {
+                        const result = await mammoth.convertToHtml({ arrayBuffer: arrayBuffer });
+                        htmlContent = result.value;
+                        
+                        const tempDiv = document.createElement('div');
+                        tempDiv.innerHTML = htmlContent;
+                        textContent = tempDiv.textContent || tempDiv.innerText;
+                    } catch (mammothError) {
+                        console.log('Mammoth转换失败，尝试其他方法:', mammothError);
+                        textContent = '无法提取文档内容。DOCX格式解析需要特定的库支持。';
+                        htmlContent = '<p>无法提取文档内容。DOCX格式解析需要特定的库支持。</p>';
+                    }
+                    
+                    let finalContent = '';
+                    let mimeType = 'text/plain';
+                    
+                    switch (targetFormat.toLowerCase()) {
+                        case 'html':
+                            mimeType = 'text/html';
+                            finalContent = `<!DOCTYPE html>\n<html>\n<head>\n    <meta charset="UTF-8">\n    <meta http-equiv="Content-Type" content="text/html; charset=UTF-8">\n    <title>Word Document</title>\n    <style>\n        body { font-family: Arial, sans-serif; line-height: 1.6; margin: 40px; }\n        h1, h2, h3 { color: #333; }\n        p { margin: 10px 0; }\n        table { border-collapse: collapse; margin: 10px 0; }\n        th, td { border: 1px solid #ccc; padding: 8px; }\n    </style>\n</head>\n<body>\n${htmlContent}\n</body>\n</html>`;
+                            break;
+                        case 'json':
+                            mimeType = 'application/json';
+                            finalContent = JSON.stringify({ 
+                                text: textContent,
+                                html: htmlContent
+                            }, null, 2);
+                            break;
+                        case 'xml':
+                            mimeType = 'application/xml';
+                            finalContent = `<?xml version="1.0" encoding="UTF-8"?>\n<document>\n    <text><![CDATA[${textContent}]]></text>\n    <html><![CDATA[${htmlContent}]]></html>\n</document>`;
+                            break;
+                        case 'csv':
+                            mimeType = 'text/csv';
+                            finalContent = this.textToCsv(textContent);
+                            break;
+                        default:
+                            mimeType = 'text/plain;charset=UTF-8';
+                            finalContent = textContent;
+                    }
+                    
+                    const blob = new Blob(['\ufeff' + finalContent], { type: mimeType + ';charset=UTF-8' });
+                    resolve({ blob, mimeType });
+                    
+                } catch (error) {
+                    reject(new Error(`Word文档解析失败: ${error.message}`));
+                }
+            };
+            
+            reader.onerror = () => {
+                reject(new Error('文件读取失败'));
+            };
+            
+            reader.readAsArrayBuffer(file);
+        });
+    }
+    
+    async convertPdf(file, targetFormat) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            
+            reader.onload = async (e) => {
+                try {
+                    const arrayBuffer = e.target.result;
+                    const typedArray = new Uint8Array(arrayBuffer);
+                    
+                    let textContent = '';
+                    let htmlContent = '';
+                    
+                    try {
+                        const pdf = await pdfjsLib.getDocument({ data: typedArray }).promise;
+                        const totalPages = pdf.numPages;
+                        
+                        let allText = [];
+                        let htmlParts = [];
+                        
+                        for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
+                            const page = await pdf.getPage(pageNum);
+                            const textContentObj = await page.getTextContent();
+                            
+                            const pageText = textContentObj.items.map(item => item.str).join(' ');
+                            if (pageText.trim()) {
+                                allText.push(`--- Page ${pageNum} ---\n${pageText}`);
+                                htmlParts.push(`<div class="page"><h3>第 ${pageNum} 页</h3><p>${this.escapeHtml(pageText)}</p></div>`);
+                            }
+                        }
+                        
+                        textContent = allText.join('\n\n');
+                        htmlContent = htmlParts.join('\n');
+                        
+                    } catch (pdfError) {
+                        console.log('PDF.js解析失败:', pdfError);
+                        textContent = '无法提取PDF内容。PDF格式解析需要PDF.js库支持。';
+                        htmlContent = '<p>无法提取PDF内容。PDF格式解析需要PDF.js库支持。</p>';
+                    }
+                    
+                    let finalContent = '';
+                    let mimeType = 'text/plain';
+                    
+                    switch (targetFormat.toLowerCase()) {
+                        case 'html':
+                            mimeType = 'text/html';
+                            finalContent = `<!DOCTYPE html>\n<html>\n<head>\n    <meta charset="UTF-8">\n    <meta http-equiv="Content-Type" content="text/html; charset=UTF-8">\n    <title>PDF Document</title>\n    <style>\n        body { font-family: Arial, sans-serif; line-height: 1.6; margin: 40px; }\n        .page { margin: 20px 0; padding: 20px; border: 1px solid #eee; border-radius: 8px; }\n        h3 { color: #333; border-bottom: 1px solid #eee; padding-bottom: 10px; }\n        p { margin: 10px 0; white-space: pre-wrap; }\n    </style>\n</head>\n<body>\n${htmlContent || '<pre>' + this.escapeHtml(textContent) + '</pre>'}\n</body>\n</html>`;
+                            break;
+                        case 'json':
+                            mimeType = 'application/json';
+                            finalContent = JSON.stringify({ 
+                                text: textContent,
+                                html: htmlContent
+                            }, null, 2);
+                            break;
+                        case 'xml':
+                            mimeType = 'application/xml';
+                            finalContent = `<?xml version="1.0" encoding="UTF-8"?>\n<document>\n    <text><![CDATA[${textContent}]]></text>\n    <html><![CDATA[${htmlContent}]]></html>\n</document>`;
+                            break;
+                        case 'csv':
+                            mimeType = 'text/csv';
+                            finalContent = this.textToCsv(textContent);
+                            break;
+                        default:
+                            mimeType = 'text/plain;charset=UTF-8';
+                            finalContent = textContent;
+                    }
+                    
+                    const blob = new Blob(['\ufeff' + finalContent], { type: mimeType + ';charset=UTF-8' });
+                    resolve({ blob, mimeType });
+                    
+                } catch (error) {
+                    reject(new Error(`PDF解析失败: ${error.message}`));
+                }
+            };
+            
+            reader.onerror = () => {
+                reject(new Error('文件读取失败'));
+            };
+            
+            reader.readAsArrayBuffer(file);
+        });
     }
     
     async convertImage(file, targetFormat, quality) {
@@ -509,38 +762,40 @@ class FileConverter {
         return new Promise((resolve, reject) => {
             const reader = new FileReader();
             
-            reader.onload = (e) => {
+            reader.onload = async (e) => {
                 try {
-                    let content = e.target.result;
+                    const arrayBuffer = e.target.result;
+                    const content = await this.decodeTextWithEncodingDetection(arrayBuffer, file.name);
                     let mimeType = 'text/plain';
+                    let finalContent = content;
                     
                     switch (targetFormat.toLowerCase()) {
                         case 'json':
                             mimeType = 'application/json';
                             try {
-                                const parsed = JSON.parse(content);
-                                content = JSON.stringify(parsed, null, 2);
+                                const parsed = JSON.parse(finalContent);
+                                finalContent = JSON.stringify(parsed, null, 2);
                             } catch {
-                                content = JSON.stringify({ text: content }, null, 2);
+                                finalContent = JSON.stringify({ text: finalContent }, null, 2);
                             }
                             break;
                         case 'html':
                             mimeType = 'text/html';
-                            content = `<!DOCTYPE html>\n<html>\n<head>\n    <meta charset="UTF-8">\n    <title>Document</title>\n</head>\n<body>\n    <pre>${this.escapeHtml(content)}</pre>\n</body>\n</html>`;
+                            finalContent = `<!DOCTYPE html>\n<html>\n<head>\n    <meta charset="UTF-8">\n    <meta http-equiv="Content-Type" content="text/html; charset=UTF-8">\n    <title>Document</title>\n</head>\n<body>\n    <pre>${this.escapeHtml(finalContent)}</pre>\n</body>\n</html>`;
                             break;
                         case 'xml':
                             mimeType = 'application/xml';
-                            content = `<?xml version="1.0" encoding="UTF-8"?>\n<document>\n    <content><![CDATA[${content}]]></content>\n</document>`;
+                            finalContent = `<?xml version="1.0" encoding="UTF-8"?>\n<document>\n    <content><![CDATA[${finalContent}]]></content>\n</document>`;
                             break;
                         case 'csv':
                             mimeType = 'text/csv';
-                            content = this.textToCsv(content);
+                            finalContent = this.textToCsv(finalContent);
                             break;
                         default:
-                            mimeType = 'text/plain';
+                            mimeType = 'text/plain;charset=UTF-8';
                     }
                     
-                    const blob = new Blob([content], { type: mimeType });
+                    const blob = new Blob(['\ufeff' + finalContent], { type: mimeType + ';charset=UTF-8' });
                     resolve({ blob, mimeType });
                     
                 } catch (error) {
@@ -552,8 +807,146 @@ class FileConverter {
                 reject(new Error('文件读取失败'));
             };
             
-            reader.readAsText(file);
+            reader.readAsArrayBuffer(file);
         });
+    }
+    
+    async decodeTextWithEncodingDetection(arrayBuffer, fileName) {
+        const bytes = new Uint8Array(arrayBuffer);
+        
+        if (this.hasUtf8Bom(bytes)) {
+            return new TextDecoder('utf-8').decode(bytes.slice(3));
+        }
+        
+        const fileNameLower = fileName.toLowerCase();
+        if (fileNameLower.endsWith('.csv')) {
+            const detectedEncoding = this.detectCsvEncoding(bytes);
+            if (detectedEncoding) {
+                try {
+                    return new TextDecoder(detectedEncoding).decode(bytes);
+                } catch (e) {
+                    console.log('编码检测失败，尝试UTF-8:', e);
+                }
+            }
+        }
+        
+        if (this.isValidUtf8(bytes)) {
+            return new TextDecoder('utf-8').decode(bytes);
+        }
+        
+        try {
+            return new TextDecoder('gbk').decode(bytes);
+        } catch (e) {
+            console.log('GBK解码失败，使用默认UTF-8:', e);
+            return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+        }
+    }
+    
+    hasUtf8Bom(bytes) {
+        return bytes.length >= 3 && 
+               bytes[0] === 0xEF && 
+               bytes[1] === 0xBB && 
+               bytes[2] === 0xBF;
+    }
+    
+    detectCsvEncoding(bytes) {
+        const sampleSize = Math.min(bytes.length, 1024);
+        const sampleBytes = bytes.slice(0, sampleSize);
+        
+        let gbkScore = 0;
+        let utf8Score = 0;
+        
+        let i = 0;
+        while (i < sampleBytes.length) {
+            const b = sampleBytes[i];
+            
+            if (b <= 0x7F) {
+                gbkScore++;
+                utf8Score++;
+                i++;
+                continue;
+            }
+            
+            if (b >= 0x81 && b <= 0xFE && i + 1 < sampleBytes.length) {
+                const b2 = sampleBytes[i + 1];
+                if ((b2 >= 0x40 && b2 <= 0x7E) || (b2 >= 0x80 && b2 <= 0xFE)) {
+                    gbkScore += 2;
+                    i += 2;
+                    continue;
+                }
+            }
+            
+            if ((b & 0xE0) === 0xC0 && i + 1 < sampleBytes.length) {
+                const b2 = sampleBytes[i + 1];
+                if ((b2 & 0xC0) === 0x80) {
+                    utf8Score += 2;
+                    i += 2;
+                    continue;
+                }
+            }
+            
+            if ((b & 0xF0) === 0xE0 && i + 2 < sampleBytes.length) {
+                const b2 = sampleBytes[i + 1];
+                const b3 = sampleBytes[i + 2];
+                if ((b2 & 0xC0) === 0x80 && (b3 & 0xC0) === 0x80) {
+                    utf8Score += 3;
+                    i += 3;
+                    continue;
+                }
+            }
+            
+            i++;
+        }
+        
+        if (gbkScore > utf8Score) {
+            return 'gbk';
+        } else if (utf8Score > gbkScore) {
+            return 'utf-8';
+        }
+        
+        return null;
+    }
+    
+    isValidUtf8(bytes) {
+        let i = 0;
+        while (i < bytes.length) {
+            const b = bytes[i];
+            
+            if (b <= 0x7F) {
+                i++;
+                continue;
+            }
+            
+            if ((b & 0xE0) === 0xC0) {
+                if (i + 1 >= bytes.length) return false;
+                const b2 = bytes[i + 1];
+                if ((b2 & 0xC0) !== 0x80) return false;
+                i += 2;
+                continue;
+            }
+            
+            if ((b & 0xF0) === 0xE0) {
+                if (i + 2 >= bytes.length) return false;
+                const b2 = bytes[i + 1];
+                const b3 = bytes[i + 2];
+                if ((b2 & 0xC0) !== 0x80 || (b3 & 0xC0) !== 0x80) return false;
+                i += 3;
+                continue;
+            }
+            
+            if ((b & 0xF8) === 0xF0) {
+                if (i + 3 >= bytes.length) return false;
+                const b2 = bytes[i + 1];
+                const b3 = bytes[i + 2];
+                const b4 = bytes[i + 3];
+                if ((b2 & 0xC0) !== 0x80 || (b3 & 0xC0) !== 0x80 || (b4 & 0xC0) !== 0x80) return false;
+                i += 4;
+                continue;
+            }
+            
+            return false;
+        }
+        return true;
     }
     
     escapeHtml(text) {
